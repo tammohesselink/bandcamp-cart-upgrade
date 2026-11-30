@@ -227,9 +227,16 @@ export class Player {
     this.announcer.setAttribute('role', 'status');
     this.wrapper.appendChild(this.announcer);
 
-    new ResizeObserver(() => {
+    const syncPageOffsets = () => {
       document.body.style.paddingBottom = this.wrapper.offsetHeight + 'px';
-    }).observe(this.wrapper);
+      // The collapse tab sticks out above the wrapper, so floating buttons
+      // from other extensions (Batchcamp's download button) must clear it too.
+      const coveredHeight = this.wrapper.offsetHeight + this.collapseBtn.offsetHeight;
+      document.documentElement.style.setProperty('--bcp-covered-height', coveredHeight + 'px');
+    };
+    const resizeObserver = new ResizeObserver(syncPageOffsets);
+    resizeObserver.observe(this.wrapper);
+    resizeObserver.observe(this.collapseBtn);
 
     this.setupMediaSession();
     this.setupTooltips();
@@ -571,6 +578,7 @@ export class Player {
     this.clearPreloaded();
     this.wrapper.remove();
     document.body.style.paddingBottom = '';
+    document.documentElement.style.removeProperty('--bcp-covered-height');
   }
 
   removeTracksByReleaseUrl(id: PlaylistId, releaseUrl: string) {
