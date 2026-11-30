@@ -41,10 +41,10 @@ describe('computeWaveform', () => {
   });
 
   it('draws a bassline lower than mid-range sound of the same energy', () => {
-    // Equal RMS: a 50 Hz bassline, and sound at 1 kHz, where the ear hears best.
+    // Equal RMS: a 50 Hz bassline, and sound at 1 kHz.
     const { peaks } = waveformOf([tones([50, 0.5], [1000, 0.5], [1000, 0.5])]);
     expect(peaks[1]).toBeCloseTo(1, 2);
-    expect(peaks[0]!).toBeLessThan(0.2);
+    expect(peaks[0]!).toBeLessThan(0.5);
   });
 
   it('stretches out small differences in a track of near equal loudness', () => {

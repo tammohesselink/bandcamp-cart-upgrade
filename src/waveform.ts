@@ -30,7 +30,7 @@ export const WAVEFORM_KEY_PREFIX = `${WAVEFORM_KEY_FAMILY}v3_`;
 
 // How high the bar of a stretch of typical loudness (the track's median) is
 // drawn, from 0 to 1. See computeWaveform.
-export const WAVEFORM_TYPICAL_HEIGHT = 0.6;
+export const WAVEFORM_TYPICAL_HEIGHT = 0.5;
 
 // How loud each of `count` equal stretches of the audio is, over all its
 // channels, from 0 (silence) to 1 (the loudest stretch). Reads the channels as
@@ -38,9 +38,9 @@ export const WAVEFORM_TYPICAL_HEIGHT = 0.6;
 //
 // Loudness is the stretch's RMS rather than its loudest sample: mastered music
 // hits close to full scale in almost every stretch, so loudest samples draw a
-// flat bar. The audio is A-weighted first (see aWeighting), as the ear hears
-// it: unweighted, a heavy bassline carries most of the energy of a track, so a
-// part without one draws as near nothing however loud it sounds.
+// flat bar. The bass is turned down first (see BASS_CORNER): unfiltered, a
+// heavy bassline carries most of a track's energy, so a part without one draws
+// as near nothing however loud it sounds.
 //
 // RMS alone still varies only a little in a heavily compressed track, and a
 // lot in a quiet, dynamic one, so each track's values are then raised to the
@@ -55,28 +55,23 @@ export function computeWaveform(
   const peaks = new Float32Array(count);
   const length = channels.length > 0 ? Math.min(...channels.map((channel) => channel.length)) : 0;
   if (length === 0) return { peaks, seconds: 0 };
-  // Sum of the squared weighted samples of each stretch, over all channels.
+  // Sum of the squared filtered samples of each stretch, over all channels.
   // Each channel is filtered on the fly, one after the other, so the filter
   // runs over a channel's samples in order without a copy of them.
   const sumsOfSquares = new Float64Array(count);
-  const stages = aWeighting(sampleRate);
-  const state = new Float64Array(stages.length * 2);
+  const { gain, previousGain, feedback } = highPass(BASS_CORNER, sampleRate);
   for (const channel of channels) {
-    state.fill(0);
+    let previousInput = 0;
+    let previousOutput = 0;
     for (let i = 0; i < count; i++) {
       const from = Math.floor((i * length) / count);
       const to = Math.min(length, Math.max(from + 1, Math.floor(((i + 1) * length) / count)));
       let sum = 0;
       for (let j = from; j < to; j++) {
-        let value = channel[j]!;
-        for (let k = 0; k < stages.length; k++) {
-          const stage = stages[k]!;
-          const output = stage.gain * (value - state[2 * k]!) + stage.feedback * state[2 * k + 1]!;
-          state[2 * k] = value;
-          state[2 * k + 1] = output;
-          value = output;
-        }
-        sum += value * value;
+        const value = channel[j]!;
+        previousOutput = gain * value + previousGain * previousInput + feedback * previousOutput;
+        previousInput = value;
+        sum += previousOutput * previousOutput;
       }
       sumsOfSquares[i] = sumsOfSquares[i]! + sum;
     }
@@ -96,33 +91,25 @@ export function computeWaveform(
   return { peaks, seconds: length / sampleRate };
 }
 
-// A first-order high-pass filter (bilinear transform): each output is
-// gain * (input - previous input) + feedback * previous output.
-interface HighPass {
-  gain: number;
-  feedback: number;
-}
+// The corner, in Hz, of the high-pass filter the audio goes through before
+// its loudness is taken. First order, so the bass is turned down gently:
+// about 7 dB at 50 Hz and 3 dB at 100 Hz. Enough that a bassline no longer
+// flattens the parts without one, while a drop still stands out. (Weighting
+// as the ear hears, A-weighting, cuts the bass so far that a bass-led track
+// draws nearly flat.)
+const BASS_CORNER = 100;
 
-// A high-pass filter with its corner at `corner` Hz, or none when the corner
-// is at or past the highest frequency the audio holds.
-function highPass(corner: number, sampleRate: number): HighPass[] {
-  if (!(corner < sampleRate / 2)) return [];
+// A first-order high-pass filter at `corner` Hz (bilinear transform): each
+// output is gain * input + previousGain * previous input + feedback * previous
+// output. Lets everything through when the corner is at or past the highest
+// frequency the audio holds.
+function highPass(
+  corner: number,
+  sampleRate: number
+): { gain: number; previousGain: number; feedback: number } {
+  if (!(corner < sampleRate / 2)) return { gain: 1, previousGain: 0, feedback: 0 };
   const k = Math.tan((Math.PI * corner) / sampleRate);
-  return [{ gain: 1 / (1 + k), feedback: (1 - k) / (1 + k) }];
-}
-
-// The A-weighting curve (IEC 61672) as a chain of high-pass filters: how much
-// quieter the ear hears each frequency than 1 kHz, e.g. about 19 dB at 100 Hz
-// and 30 dB at 50 Hz. Its high-frequency roll-off, at 12 kHz, is left out: the
-// waveform's audio holds nothing that high. Not scaled to 0 dB at 1 kHz, which
-// doesn't matter as the waveform is drawn relative to its loudest stretch.
-function aWeighting(sampleRate: number): HighPass[] {
-  return [
-    ...highPass(20.6, sampleRate),
-    ...highPass(20.6, sampleRate),
-    ...highPass(107.7, sampleRate),
-    ...highPass(737.9, sampleRate),
-  ];
+  return { gain: 1 / (1 + k), previousGain: -1 / (1 + k), feedback: (1 - k) / (1 + k) };
 }
 
 // Stretches quieter than this (relative to the loudest, -60 dB) are left out
