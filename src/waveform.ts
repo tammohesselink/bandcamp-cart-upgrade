@@ -26,7 +26,7 @@ export interface Waveform {
 // computeWaveform changes what a peak means, so older ones are drawn again
 // (and the old entries pruned, see pruneTrackCache).
 export const WAVEFORM_KEY_FAMILY = 'bcp_waveform_';
-export const WAVEFORM_KEY_PREFIX = `${WAVEFORM_KEY_FAMILY}v2_`;
+export const WAVEFORM_KEY_PREFIX = `${WAVEFORM_KEY_FAMILY}v3_`;
 
 // How high the bar of a stretch of typical loudness (the track's median) is
 // drawn, from 0 to 1. See computeWaveform.
@@ -38,27 +38,54 @@ export const WAVEFORM_TYPICAL_HEIGHT = 0.6;
 //
 // Loudness is the stretch's RMS rather than its loudest sample: mastered music
 // hits close to full scale in almost every stretch, so loudest samples draw a
-// flat bar. RMS alone still varies only a little in a heavily compressed
-// track, and a lot in a quiet, dynamic one, so each track's values are then
-// raised to the power that puts its median at WAVEFORM_TYPICAL_HEIGHT: small
-// differences in a loud master are stretched out, and the quiet parts of a
-// dynamic track are lifted so they don't vanish.
-export function computeWaveform(channels: Float32Array[], sampleRate: number, count = WAVEFORM_PEAK_COUNT): Waveform {
+// flat bar. The audio is A-weighted first (see aWeighting), as the ear hears
+// it: unweighted, a heavy bassline carries most of the energy of a track, so a
+// part without one draws as near nothing however loud it sounds.
+//
+// RMS alone still varies only a little in a heavily compressed track, and a
+// lot in a quiet, dynamic one, so each track's values are then raised to the
+// power that puts its median at WAVEFORM_TYPICAL_HEIGHT: small differences in
+// a loud master are stretched out, and the quiet parts of a dynamic track are
+// lifted so they don't vanish.
+export function computeWaveform(
+  channels: Float32Array[],
+  sampleRate: number,
+  count = WAVEFORM_PEAK_COUNT
+): Waveform {
   const peaks = new Float32Array(count);
   const length = channels.length > 0 ? Math.min(...channels.map((channel) => channel.length)) : 0;
   if (length === 0) return { peaks, seconds: 0 };
+  // Sum of the squared weighted samples of each stretch, over all channels.
+  // Each channel is filtered on the fly, one after the other, so the filter
+  // runs over a channel's samples in order without a copy of them.
+  const sumsOfSquares = new Float64Array(count);
+  const stages = aWeighting(sampleRate);
+  const state = new Float64Array(stages.length * 2);
+  for (const channel of channels) {
+    state.fill(0);
+    for (let i = 0; i < count; i++) {
+      const from = Math.floor((i * length) / count);
+      const to = Math.min(length, Math.max(from + 1, Math.floor(((i + 1) * length) / count)));
+      let sum = 0;
+      for (let j = from; j < to; j++) {
+        let value = channel[j]!;
+        for (let k = 0; k < stages.length; k++) {
+          const stage = stages[k]!;
+          const output = stage.gain * (value - state[2 * k]!) + stage.feedback * state[2 * k + 1]!;
+          state[2 * k] = value;
+          state[2 * k + 1] = output;
+          value = output;
+        }
+        sum += value * value;
+      }
+      sumsOfSquares[i] = sumsOfSquares[i]! + sum;
+    }
+  }
   let loudest = 0;
   for (let i = 0; i < count; i++) {
     const from = Math.floor((i * length) / count);
     const to = Math.min(length, Math.max(from + 1, Math.floor(((i + 1) * length) / count)));
-    let sumOfSquares = 0;
-    for (const channel of channels) {
-      for (let j = from; j < to; j++) {
-        const value = channel[j]!;
-        sumOfSquares += value * value;
-      }
-    }
-    const rms = Math.sqrt(sumOfSquares / ((to - from) * channels.length));
+    const rms = Math.sqrt(sumsOfSquares[i]! / ((to - from) * channels.length));
     peaks[i] = rms;
     if (rms > loudest) loudest = rms;
   }
@@ -67,6 +94,35 @@ export function computeWaveform(channels: Float32Array[], sampleRate: number, co
   const exponent = contrastExponent(peaks);
   for (let i = 0; i < count; i++) peaks[i] = Math.pow(peaks[i]!, exponent);
   return { peaks, seconds: length / sampleRate };
+}
+
+// A first-order high-pass filter (bilinear transform): each output is
+// gain * (input - previous input) + feedback * previous output.
+interface HighPass {
+  gain: number;
+  feedback: number;
+}
+
+// A high-pass filter with its corner at `corner` Hz, or none when the corner
+// is at or past the highest frequency the audio holds.
+function highPass(corner: number, sampleRate: number): HighPass[] {
+  if (!(corner < sampleRate / 2)) return [];
+  const k = Math.tan((Math.PI * corner) / sampleRate);
+  return [{ gain: 1 / (1 + k), feedback: (1 - k) / (1 + k) }];
+}
+
+// The A-weighting curve (IEC 61672) as a chain of high-pass filters: how much
+// quieter the ear hears each frequency than 1 kHz, e.g. about 19 dB at 100 Hz
+// and 30 dB at 50 Hz. Its high-frequency roll-off, at 12 kHz, is left out: the
+// waveform's audio holds nothing that high. Not scaled to 0 dB at 1 kHz, which
+// doesn't matter as the waveform is drawn relative to its loudest stretch.
+function aWeighting(sampleRate: number): HighPass[] {
+  return [
+    ...highPass(20.6, sampleRate),
+    ...highPass(20.6, sampleRate),
+    ...highPass(107.7, sampleRate),
+    ...highPass(737.9, sampleRate),
+  ];
 }
 
 // Stretches quieter than this (relative to the loudest, -60 dB) are left out
@@ -78,17 +134,24 @@ const SILENT = 0.001;
 // stretched into noise, and a mostly quiet one isn't lifted to the top.
 const MIN_EXPONENT = 0.5;
 const MAX_EXPONENT = 6;
+// A median at least this close to the loudest stretch counts as the loudest.
+const LOUDEST = 0.99;
 
 // The power that takes the median of the non-silent `levels` (0 to 1, the
 // loudest being 1) to WAVEFORM_TYPICAL_HEIGHT.
 function contrastExponent(levels: Float32Array): number {
-  const heard = Array.from(levels).filter((level) => level >= SILENT).sort((a, b) => a - b);
+  const heard = Array.from(levels)
+    .filter((level) => level >= SILENT)
+    .sort((a, b) => a - b);
   if (heard.length === 0) return 1;
   const middle = heard.length / 2;
-  const median = heard.length % 2 === 1 ? heard[Math.floor(middle)]! : (heard[middle - 1]! + heard[middle]!) / 2;
+  const median =
+    heard.length % 2 === 1 ? heard[Math.floor(middle)]! : (heard[middle - 1]! + heard[middle]!) / 2;
   // Most of the track is as loud as its loudest stretch: no typical level
-  // below the top to aim for, so the levels are drawn as they are.
-  if (median >= 1) return 1;
+  // below the top to aim for, so the levels are drawn as they are. Within a
+  // hair of it counts too: the weighting filter takes a moment to settle, so
+  // stretches of equal loudness don't come out exactly equal.
+  if (median >= LOUDEST) return 1;
   const exponent = Math.log(WAVEFORM_TYPICAL_HEIGHT) / Math.log(median);
   return Math.max(MIN_EXPONENT, Math.min(MAX_EXPONENT, exponent));
 }
@@ -124,7 +187,8 @@ export interface StoredWaveform {
 
 export function encodeWaveform(waveform: Waveform): StoredWaveform {
   const bytes = new Uint8Array(waveform.peaks.length);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = Math.round(Math.max(0, Math.min(1, waveform.peaks[i]!)) * 255);
+  for (let i = 0; i < bytes.length; i++)
+    bytes[i] = Math.round(Math.max(0, Math.min(1, waveform.peaks[i]!)) * 255);
   return { peaks: bytesToBase64(bytes), seconds: waveform.seconds };
 }
 
