@@ -19,6 +19,17 @@ export const PLAYER_CSS = `
   pointer-events: auto;
 }
 
+/* Batchcamp (github.com/hyphmongo/batchcamp) floats its download and
+   select-all buttons 1rem above the bottom, lifted only for Bandcamp's own
+   player via an inline style. Lift them above this player instead; the
+   !important is needed to beat that inline bottom. */
+.bc-download-btn,
+.bc-download-wrapper,
+.bc-select-all-btn,
+.bc-select-all-wrapper {
+  bottom: calc(var(--bcp-covered-height, 0px) + 1rem) !important;
+}
+
 #bcp-collapse-btn {
   position: absolute;
   /* 1px down so the tab covers the panel's top border below it. */
