@@ -30,7 +30,7 @@ export const WAVEFORM_KEY_PREFIX = `${WAVEFORM_KEY_FAMILY}v3_`;
 
 // How high the bar of a stretch of typical loudness (the track's median) is
 // drawn, from 0 to 1. See computeWaveform.
-export const WAVEFORM_TYPICAL_HEIGHT = 0.5;
+export const WAVEFORM_TYPICAL_HEIGHT = 0.6;
 
 // How loud each of `count` equal stretches of the audio is, over all its
 // channels, from 0 (silence) to 1 (the loudest stretch). Reads the channels as
